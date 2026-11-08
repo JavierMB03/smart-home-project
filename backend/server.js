@@ -47,8 +47,6 @@ async function initializeDatabase() {
       )
     `);
 
-    // These make sure an older database also gets
-    // the new LD2410C columns.
     await pool.query(`
       ALTER TABLE sensor_readings
       ADD COLUMN IF NOT EXISTS presence BOOLEAN,
@@ -60,8 +58,18 @@ async function initializeDatabase() {
       ADD COLUMN IF NOT EXISTS stationary_energy INTEGER
     `);
 
-    console.log("PostgreSQL connected");
     console.log("sensor_readings table ready");
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS light_actions (
+        id SERIAL PRIMARY KEY,
+        state VARCHAR(3) NOT NULL,
+        source VARCHAR(50) NOT NULL DEFAULT 'dashboard',
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
+    console.log("light_actions table ready");
 
   } catch (error) {
     console.error("Database setup error:", error);
