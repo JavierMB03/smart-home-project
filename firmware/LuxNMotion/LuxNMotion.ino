@@ -14,7 +14,7 @@ const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 // --------------------
 // MQTT information
 // --------------------
-const char* MQTT_SERVER = "192.168.1.133";
+const char* MQTT_SERVER = "192.168.1.223";
 const int MQTT_PORT = 1883;
 
 const char* MQTT_TOPIC = "smarthome/room1/telemetry";
