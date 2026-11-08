@@ -1,0 +1,23 @@
+# Secrets
+.env
+**/.env
+**/arduino_secrets.h
+
+# Node dependencies
+node_modules/
+**/node_modules/
+
+# Build output
+dist/
+**/dist/
+
+# Database backups
+*.sql
+
+# Logs
+*.log
+npm-debug.log*
+
+# OS/editor files
+.DS_Store
+Thumbs.db

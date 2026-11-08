@@ -1,0 +1,43 @@
+services:
+
+  hivemq:
+    image: hivemq/hivemq-ce:latest
+    container_name: smarthome-hivemq
+    ports:
+      - "1883:1883"
+      - "8000:8000"
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16
+    container_name: smarthome-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    container_name: smarthome-backend
+    depends_on:
+      - hivemq
+      - postgres
+    environment:
+      MQTT_SERVER: mqtt://hivemq:1883
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
