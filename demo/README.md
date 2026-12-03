@@ -1,106 +1,117 @@
-# USB Demo Mode
+# Smart Home USB Demo
 
-This mode lets the advisor demo run entirely from the Ubuntu laptop without WiFi communication from the ESP32.
+## Demo Mode
 
-Data path:
+Demo mode lets the project run without WiFi on the ESP32.
 
-ESP32 sensors -> USB serial -> serial bridge -> local HiveMQ -> Node backend -> PostgreSQL -> React
+Connection:
 
-Light control path:
-
-React -> Node backend -> local HiveMQ -> serial bridge -> USB serial -> ESP32 LED
-
-## Before the demo
-
-1. In `firmware/LuxNMotion/LuxNMotion.ino`, make sure `DEMO_MODE` is set to `1`.
-2. Upload that firmware to the ESP32.
-3. Plug the ESP32 into the Ubuntu laptop and close Arduino Serial Monitor.
-4. Confirm the device exists:
-
-   ```bash
-   ls -l /dev/ttyUSB*
-   ```
-
-   The default expected device is `/dev/ttyUSB0`.
-
-5. Make sure the project `.env` file exists for PostgreSQL.
-6. Build the demo bridge before the actual advisor demo while internet access is available:
-
-   ```bash
-   docker compose --profile demo build
-   ```
-
-## Start the demo
-
-From the project root:
-
-```bash
-docker compose --profile demo up -d
+```text
+Sensors → ESP32 → USB → Ubuntu Laptop → MQTT → Backend → PostgreSQL → React
 ```
 
-Check everything:
+### 1. Connect ESP32
 
-```bash
-docker compose --profile demo ps
-docker compose logs --tail=30 serial-bridge
-docker compose logs --tail=30 backend
-```
+Connect the ESP32 to the Ubuntu laptop with USB.
 
-The bridge should report that it opened `/dev/ttyUSB0`, connected to MQTT, and subscribed to the light topic.
-
-Check backend health:
-
-```bash
-curl http://localhost:3000/api/health
-```
-
-Expected result:
-
-```json
-{"status":"ok","database":"connected","mqtt":"connected"}
-```
-
-Start React in a second terminal:
-
-```bash
-cd frontend
-npm run dev
-```
-
-Open `http://localhost:5173`.
-
-Live sensor readings should update every two seconds. The ON and OFF buttons should travel through MQTT and the USB bridge and control the LED on GPIO26.
-
-## If the ESP32 is not `/dev/ttyUSB0`
-
-For example, if it appears as `/dev/ttyUSB1`:
-
-```bash
-ESP32_SERIAL_DEVICE=/dev/ttyUSB1 docker compose --profile demo up -d
-```
-
-The container still uses `/dev/ttyUSB0` internally; Compose maps the selected host device to it.
-
-## Stop the demo
-
-```bash
-docker compose --profile demo down
-```
-
-Do not add `-v` because that would remove the PostgreSQL volume.
-
-## Return to normal home mode
-
-Change:
+Make sure the firmware has:
 
 ```cpp
 #define DEMO_MODE 1
 ```
 
-to:
+Arduino Serial Monitor must be closed.
+
+### 2. Start Docker
+
+From the project folder:
+
+```bash
+cd ~/smart-home-platform
+docker compose --profile demo up -d
+```
+
+Check that everything is running:
+
+```bash
+docker compose --profile demo ps
+```
+
+Optional health check:
+
+```bash
+curl http://localhost:3000/api/health
+echo
+```
+
+Expected:
+
+```json
+{"status":"ok","database":"connected","mqtt":"connected"}
+```
+
+### 3. Start React
+
+```bash
+cd ~/smart-home-platform/frontend
+npm run dev
+```
+
+Open:
+
+```text
+http://localhost:5173
+```
+
+The dashboard should show live sensor readings and allow the LED to be turned ON and OFF.
+
+### Stop Demo
+
+```bash
+cd ~/smart-home-platform
+docker compose --profile demo down
+```
+
+Press `Ctrl+C` in the terminal running React.
+
+## Demo Mode vs Normal Mode
+
+### Demo Mode
+
+```cpp
+#define DEMO_MODE 1
+```
+
+Uses:
+
+```text
+ESP32 → USB → Ubuntu laptop
+```
+
+No ESP32 WiFi connection is required.
+
+Start Docker with:
+
+```bash
+docker compose --profile demo up -d
+```
+
+### Normal Mode
 
 ```cpp
 #define DEMO_MODE 0
 ```
 
-and upload the firmware again. Normal mode uses WiFi and the configured MQTT broker address just like before.
+Uses:
+
+```text
+ESP32 → WiFi → MQTT server
+```
+
+Start Docker normally:
+
+```bash
+docker compose up -d
+```
+
+After changing `DEMO_MODE`, upload the firmware to the ESP32 again.
