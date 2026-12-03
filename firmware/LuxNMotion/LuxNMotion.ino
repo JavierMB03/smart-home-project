@@ -1,5 +1,5 @@
-// Set to 1 for the USB-only advisor demo.
-// Set to 0 for the normal WiFi + MQTT home setup.
+// set to 1 for the usb-only demo
+// set to 0 for the normal wifi + MQTT setup
 #define DEMO_MODE 1
 
 #if !DEMO_MODE
@@ -13,15 +13,12 @@
 #include <ld2410.h>
 
 #if !DEMO_MODE
-// --------------------
 // WiFi information
-// --------------------
 const char* WIFI_SSID = SECRET_WIFI_SSID;
 const char* WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
 
-// --------------------
+
 // MQTT information
-// --------------------
 const char* MQTT_SERVER = "192.168.1.223";
 const int MQTT_PORT = 1883;
 
@@ -29,9 +26,8 @@ const char* MQTT_TOPIC = "smarthome/room1/telemetry";
 const char* LIGHT_TOPIC = "smarthome/room1/light/set";
 #endif
 
-// --------------------
+
 // Sensors
-// --------------------
 BH1750 lightMeter;
 ld2410 radar;
 
@@ -40,14 +36,11 @@ ld2410 radar;
 const int RADAR_RX_PIN = 32;
 const int RADAR_TX_PIN = 33;
 
-// --------------------
+
 // Light
-// --------------------
 const int LIGHT_PIN = 26;
 
-// --------------------
 // Timing
-// --------------------
 const unsigned long PUBLISH_INTERVAL = 2000;
 unsigned long lastPublishTime = 0;
 
@@ -58,16 +51,12 @@ unsigned long lastPresenceTime = 0;
 String serialCommand = "";
 
 #if !DEMO_MODE
-// --------------------
 // WiFi + MQTT clients
-// --------------------
 WiFiClient espClient;
 PubSubClient mqttClient(espClient);
 #endif
 
-// --------------------
 // Shared light command
-// --------------------
 void handleLightCommand(String message) {
   message.trim();
   message.toUpperCase();
@@ -82,9 +71,7 @@ void handleLightCommand(String message) {
 }
 
 #if DEMO_MODE
-// --------------------
 // USB serial commands
-// --------------------
 void handleSerialCommands() {
   while (Serial.available() > 0) {
     char incoming = (char)Serial.read();
@@ -100,9 +87,7 @@ void handleSerialCommands() {
   }
 }
 #else
-// --------------------
 // WiFi connection
-// --------------------
 void connectToWiFi() {
   Serial.print("Connecting to WiFi");
 
@@ -120,9 +105,7 @@ void connectToWiFi() {
   Serial.println(WiFi.localIP());
 }
 
-// --------------------
 // MQTT callback
-// --------------------
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String message = "";
 
@@ -140,9 +123,7 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   }
 }
 
-// --------------------
 // MQTT connection
-// --------------------
 void connectToMQTT() {
   while (!mqttClient.connected()) {
     Serial.print("Connecting to HiveMQ...");
@@ -163,16 +144,11 @@ void connectToMQTT() {
 }
 #endif
 
-// --------------------
 // Setup
-// --------------------
 void setup() {
   Serial.begin(115200);
   delay(500);
 
-  // --------------------
-  // BH1750
-  // --------------------
   Wire.begin(21, 22);
 
   if (lightMeter.begin()) {
@@ -181,9 +157,7 @@ void setup() {
     Serial.println("BH1750 NOT detected.");
   }
 
-  // --------------------
   // LD2410C
-  // --------------------
   RADAR_SERIAL.begin(
     256000,
     SERIAL_8N1,
@@ -199,9 +173,7 @@ void setup() {
     Serial.println("LD2410C NOT detected.");
   }
 
-  // --------------------
   // LED
-  // --------------------
   pinMode(LIGHT_PIN, OUTPUT);
   digitalWrite(LIGHT_PIN, LOW);
 
@@ -214,9 +186,7 @@ void setup() {
 #endif
 }
 
-// --------------------
 // Main loop
-// --------------------
 void loop() {
 #if DEMO_MODE
   handleSerialCommands();
@@ -228,7 +198,7 @@ void loop() {
   mqttClient.loop();
 #endif
 
-  // Read radar continuously.
+  // ead radar continuously
   radar.read();
 
   bool presence = radar.presenceDetected();
