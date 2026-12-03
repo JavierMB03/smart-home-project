@@ -1,10 +1,18 @@
+// Set to 1 for the USB-only advisor demo.
+// Set to 0 for the normal WiFi + MQTT home setup.
+#define DEMO_MODE 1
+
+#if !DEMO_MODE
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include "arduino_secrets.h"
+#endif
+
 #include <Wire.h>
 #include <BH1750.h>
 #include <ld2410.h>
-#include "arduino_secrets.h"
 
+#if !DEMO_MODE
 // --------------------
 // WiFi information
 // --------------------
@@ -19,6 +27,7 @@ const int MQTT_PORT = 1883;
 
 const char* MQTT_TOPIC = "smarthome/room1/telemetry";
 const char* LIGHT_TOPIC = "smarthome/room1/light/set";
+#endif
 
 // --------------------
 // Sensors
@@ -39,23 +48,61 @@ const int LIGHT_PIN = 26;
 // --------------------
 // Timing
 // --------------------
-
-// Send MQTT data every 2 seconds
 const unsigned long PUBLISH_INTERVAL = 2000;
 unsigned long lastPublishTime = 0;
 
 const unsigned long OCCUPANCY_TIMEOUT = 15000;
 unsigned long lastPresenceTime = 0;
 
+// Serial command buffer used by USB demo mode.
+String serialCommand = "";
+
+#if !DEMO_MODE
 // --------------------
 // WiFi + MQTT clients
-// -----------------
+// --------------------
 WiFiClient espClient;
 PubSubClient mqttClient(espClient);
+#endif
 
 // --------------------
+// Shared light command
+// --------------------
+void handleLightCommand(String message) {
+  message.trim();
+  message.toUpperCase();
+
+  if (message == "ON") {
+    digitalWrite(LIGHT_PIN, HIGH);
+    Serial.println("LED turned ON");
+  } else if (message == "OFF") {
+    digitalWrite(LIGHT_PIN, LOW);
+    Serial.println("LED turned OFF");
+  }
+}
+
+#if DEMO_MODE
+// --------------------
+// USB serial commands
+// --------------------
+void handleSerialCommands() {
+  while (Serial.available() > 0) {
+    char incoming = (char)Serial.read();
+
+    if (incoming == '\n' || incoming == '\r') {
+      if (serialCommand.length() > 0) {
+        handleLightCommand(serialCommand);
+        serialCommand = "";
+      }
+    } else if (serialCommand.length() < 32) {
+      serialCommand += incoming;
+    }
+  }
+}
+#else
+// --------------------
 // WiFi connection
-// -----------------
+// --------------------
 void connectToWiFi() {
   Serial.print("Connecting to WiFi");
 
@@ -73,7 +120,7 @@ void connectToWiFi() {
   Serial.println(WiFi.localIP());
 }
 
-// -----------------
+// --------------------
 // MQTT callback
 // --------------------
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
@@ -88,18 +135,8 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   Serial.print(": ");
   Serial.println(message);
 
-  // Check if message is for the light
   if (String(topic) == LIGHT_TOPIC) {
-
-    if (message == "ON") {
-      digitalWrite(LIGHT_PIN, HIGH);
-      Serial.println("LED turned ON");
-    }
-
-    if (message == "OFF") {
-      digitalWrite(LIGHT_PIN, LOW);
-      Serial.println("LED turned OFF");
-    }
+    handleLightCommand(message);
   }
 }
 
@@ -117,21 +154,21 @@ void connectToMQTT() {
 
       Serial.print("Subscribed to ");
       Serial.println(LIGHT_TOPIC);
-
     } else {
       Serial.print("failed, state=");
       Serial.println(mqttClient.state());
-
       delay(2000);
     }
   }
 }
+#endif
 
 // --------------------
 // Setup
 // --------------------
 void setup() {
   Serial.begin(115200);
+  delay(500);
 
   // --------------------
   // BH1750
@@ -168,87 +205,69 @@ void setup() {
   pinMode(LIGHT_PIN, OUTPUT);
   digitalWrite(LIGHT_PIN, LOW);
 
-  // --------------------
-  // WiFi
-  // --------------------
+#if DEMO_MODE
+  Serial.println("DEMO MODE enabled: USB serial will carry telemetry and light commands.");
+#else
   connectToWiFi();
-
-  // --------------------
-  // MQTT
-  // --------------------
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
   mqttClient.setCallback(mqttCallback);
+#endif
 }
 
-// ------------------
+// --------------------
 // Main loop
 // --------------------
 void loop() {
-
-  // Keep MQTT connected
+#if DEMO_MODE
+  handleSerialCommands();
+#else
   if (!mqttClient.connected()) {
     connectToMQTT();
   }
 
   mqttClient.loop();
+#endif
 
-  // Read radar continuously instead of only every 2 seconds
+  // Read radar continuously.
   radar.read();
 
-  // --------------------
-  // Radar state
-  // --------------------
   bool presence = radar.presenceDetected();
   bool moving = radar.movingTargetDetected();
   bool stationary = radar.stationaryTargetDetected();
 
-  // If radar sees someone, remember the time
   if (presence) {
     lastPresenceTime = millis();
   }
 
-  // Smoothed occupancy state
   bool occupied =
     presence ||
     (lastPresenceTime > 0 &&
      millis() - lastPresenceTime < OCCUPANCY_TIMEOUT);
 
-  // --------------------
-  // Publish every 2 sec
-  // --------------------
   if (millis() - lastPublishTime >= PUBLISH_INTERVAL) {
-
     lastPublishTime = millis();
 
-    // Read light level
     float lux = lightMeter.readLightLevel();
 
-    // Default radar values
     int distance = 0;
     int movingEnergy = 0;
     int stationaryEnergy = 0;
 
-    // Moving target data
     if (moving) {
       distance = radar.movingTargetDistance();
       movingEnergy = radar.movingTargetEnergy();
     }
 
-    // Stationary target data
     if (stationary) {
       distance = radar.stationaryTargetDistance();
       stationaryEnergy = radar.stationaryTargetEnergy();
     }
 
-    // --------------------
-    // Create JSON
-    // --------------------
     char message[300];
 
     snprintf(
       message,
       sizeof(message),
-
       "{"
       "\"lux\":%.2f,"
       "\"motion\":%s,"
@@ -260,28 +279,25 @@ void loop() {
       "\"movingEnergy\":%d,"
       "\"stationaryEnergy\":%d"
       "}",
-
       lux,
-
-
       moving ? "true" : "false",
-
       presence ? "true" : "false",
       occupied ? "true" : "false",
       moving ? "true" : "false",
       stationary ? "true" : "false",
-
       distance,
       movingEnergy,
       stationaryEnergy
     );
 
-    // --------------------
-    // Print + publish
-    // --------------------
+#if DEMO_MODE
+    // The USB bridge only forwards lines with this prefix.
+    Serial.print("DEMO_TELEMETRY:");
+    Serial.println(message);
+#else
     Serial.print("Publishing: ");
     Serial.println(message);
-
     mqttClient.publish(MQTT_TOPIC, message);
+#endif
   }
 }
