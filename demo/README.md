@@ -1,60 +1,35 @@
 # Smart Home USB Demo
 
-## Demo Mode
-
-Demo mode lets the project run without WiFi on the ESP32.
-
-Connection:
+Demo mode runs the ESP32 over USB, so the ESP32 does not need WiFi.
 
 ```text
-Sensors → ESP32 → USB → Ubuntu Laptop → MQTT → Backend → PostgreSQL → React
+Sensors -> ESP32 -> USB -> Ubuntu -> MQTT -> Backend -> PostgreSQL -> React
 ```
 
-### 1. Connect ESP32
+## One-time setup
 
-Connect the ESP32 to the Ubuntu laptop with USB.
-
-Make sure the firmware has:
+Upload the ESP32 firmware with:
 
 ```cpp
 #define DEMO_MODE 1
 ```
 
-Arduino Serial Monitor must be closed.
-
-### 2. Start Docker
-
-From the project folder:
+Then, while the laptop has internet access:
 
 ```bash
 cd ~/smart-home-platform
-docker compose --profile demo up -d
+./demo/setup-demo.sh
 ```
 
-Check that everything is running:
+## Start the demo
+
+1. Plug in the ESP32.
+2. Close Arduino Serial Monitor.
+3. Run:
 
 ```bash
-docker compose --profile demo ps
-```
-
-Optional health check:
-
-```bash
-curl http://localhost:3000/api/health
-echo
-```
-
-Expected:
-
-```json
-{"status":"ok","database":"connected","mqtt":"connected"}
-```
-
-### 3. Start React
-
-```bash
-cd ~/smart-home-platform/frontend
-npm run dev
+cd ~/smart-home-platform
+./demo/start-demo.sh
 ```
 
 Open:
@@ -63,55 +38,53 @@ Open:
 http://localhost:5173
 ```
 
-The dashboard should show live sensor readings and allow the LED to be turned ON and OFF.
+`start-demo.sh` starts Docker, the USB bridge, and the React frontend. It also waits for valid ESP32 telemetry before reporting that the demo is ready.
 
-### Stop Demo
+## Stop the demo
 
 ```bash
 cd ~/smart-home-platform
-docker compose --profile demo down
+./demo/stop-demo.sh
 ```
 
-Press `Ctrl+C` in the terminal running React.
+This keeps the PostgreSQL data volume.
 
-## Demo Mode vs Normal Mode
+## Demo mode vs normal mode
 
-### Demo Mode
+**Demo mode**
 
 ```cpp
 #define DEMO_MODE 1
 ```
 
-Uses:
+ESP32 -> USB -> Ubuntu. Start with `./demo/start-demo.sh`.
 
-```text
-ESP32 → USB → Ubuntu laptop
-```
-
-No ESP32 WiFi connection is required.
-
-Start Docker with:
-
-```bash
-docker compose --profile demo up -d
-```
-
-### Normal Mode
+**Normal mode**
 
 ```cpp
 #define DEMO_MODE 0
 ```
 
-Uses:
-
-```text
-ESP32 → WiFi → MQTT server
-```
-
-Start Docker normally:
+ESP32 -> WiFi -> MQTT. Start the normal services with:
 
 ```bash
 docker compose up -d
 ```
 
-After changing `DEMO_MODE`, upload the firmware to the ESP32 again.
+After changing `DEMO_MODE`, upload the firmware again.
+
+## If the demo does not start
+
+Check the bridge log:
+
+```bash
+tail -n 30 demo/bridge.log
+```
+
+Check Docker:
+
+```bash
+docker compose ps
+curl -s http://localhost:3000/api/health
+echo
+```

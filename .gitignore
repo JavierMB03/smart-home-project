@@ -21,3 +21,8 @@ npm-debug.log*
 # OS/editor files
 .DS_Store
 Thumbs.db
+
+# Local USB demo runtime
+/demo/.venv/
+/demo/.bridge.pid
+/demo/.frontend.pid

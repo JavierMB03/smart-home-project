@@ -48,23 +48,6 @@ services:
       - "3000:3000"
     restart: unless-stopped
 
-  serial-bridge:
-    profiles: ["demo"]
-    build:
-      context: ./demo
-    container_name: smarthome-serial-bridge
-    depends_on:
-      hivemq:
-        condition: service_started
-    environment:
-      MQTT_HOST: hivemq
-      MQTT_PORT: 1883
-      SERIAL_PORT: /dev/ttyUSB0
-      SERIAL_BAUD: 115200
-    devices:
-      - "${ESP32_SERIAL_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0"
-    restart: unless-stopped
-
 
 volumes:
   postgres_data:
