@@ -13,6 +13,8 @@ const MQTT_SERVER =
 
 const MQTT_TOPIC = "smarthome/room1/telemetry";
 const LIGHT_TOPIC = "smarthome/room1/light/set";
+const LOG_SENSOR_READINGS =
+  process.env.LOG_SENSOR_READINGS === "true";
 
 const pool = new Pool({
   host: process.env.POSTGRES_HOST || "localhost",
@@ -22,6 +24,10 @@ const pool = new Pool({
   password: process.env.POSTGRES_PASSWORD
 });
 
+pool.on("error", (error) => {
+  console.error("Unexpected PostgreSQL pool error:", error);
+});
+
 let latestReading = null;
 
 
@@ -29,50 +35,65 @@ let latestReading = null;
 // PostgreSQL setup
 // ---------------------------------
 
-async function initializeDatabase() {
-  try {
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS sensor_readings (
-        id SERIAL PRIMARY KEY,
-        lux REAL NOT NULL,
-        motion BOOLEAN NOT NULL,
-        presence BOOLEAN,
-        occupied BOOLEAN,
-        moving BOOLEAN,
-        stationary BOOLEAN,
-        distance INTEGER,
-        moving_energy INTEGER,
-        stationary_energy INTEGER,
-        received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
+async function initializeDatabase(maxAttempts = 10, delayMs = 2000) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      await pool.query("SELECT 1");
+      console.log("PostgreSQL connected");
 
-    await pool.query(`
-      ALTER TABLE sensor_readings
-      ADD COLUMN IF NOT EXISTS presence BOOLEAN,
-      ADD COLUMN IF NOT EXISTS occupied BOOLEAN,
-      ADD COLUMN IF NOT EXISTS moving BOOLEAN,
-      ADD COLUMN IF NOT EXISTS stationary BOOLEAN,
-      ADD COLUMN IF NOT EXISTS distance INTEGER,
-      ADD COLUMN IF NOT EXISTS moving_energy INTEGER,
-      ADD COLUMN IF NOT EXISTS stationary_energy INTEGER
-    `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS sensor_readings (
+          id SERIAL PRIMARY KEY,
+          lux REAL NOT NULL,
+          motion BOOLEAN NOT NULL,
+          presence BOOLEAN,
+          occupied BOOLEAN,
+          moving BOOLEAN,
+          stationary BOOLEAN,
+          distance INTEGER,
+          moving_energy INTEGER,
+          stationary_energy INTEGER,
+          received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
 
-    console.log("sensor_readings table ready");
+      await pool.query(`
+        ALTER TABLE sensor_readings
+        ADD COLUMN IF NOT EXISTS presence BOOLEAN,
+        ADD COLUMN IF NOT EXISTS occupied BOOLEAN,
+        ADD COLUMN IF NOT EXISTS moving BOOLEAN,
+        ADD COLUMN IF NOT EXISTS stationary BOOLEAN,
+        ADD COLUMN IF NOT EXISTS distance INTEGER,
+        ADD COLUMN IF NOT EXISTS moving_energy INTEGER,
+        ADD COLUMN IF NOT EXISTS stationary_energy INTEGER
+      `);
 
-    await pool.query(`
-      CREATE TABLE IF NOT EXISTS light_actions (
-        id SERIAL PRIMARY KEY,
-        state VARCHAR(3) NOT NULL,
-        source VARCHAR(50) NOT NULL DEFAULT 'dashboard',
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
+      console.log("sensor_readings table ready");
 
-    console.log("light_actions table ready");
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS light_actions (
+          id SERIAL PRIMARY KEY,
+          state VARCHAR(3) NOT NULL,
+          source VARCHAR(50) NOT NULL DEFAULT 'dashboard',
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
 
-  } catch (error) {
-    console.error("Database setup error:", error);
+      console.log("light_actions table ready");
+      return;
+
+    } catch (error) {
+      console.error(
+        `Database setup attempt ${attempt}/${maxAttempts} failed:`,
+        error.message
+      );
+
+      if (attempt === maxAttempts) {
+        throw error;
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
   }
 }
 
@@ -95,6 +116,18 @@ client.on("connect", () => {
       console.log(`Subscribed to ${MQTT_TOPIC}`);
     }
   });
+});
+
+client.on("reconnect", () => {
+  console.log("Reconnecting to HiveMQ...");
+});
+
+client.on("offline", () => {
+  console.log("HiveMQ connection is offline");
+});
+
+client.on("error", (error) => {
+  console.error("MQTT error:", error.message);
 });
 
 
@@ -136,8 +169,10 @@ client.on("message", async (topic, message) => {
       receivedAt: new Date()
     };
 
-    console.log("Sensor reading received:");
-    console.log(latestReading);
+    if (LOG_SENSOR_READINGS) {
+      console.log("Sensor reading received:");
+      console.log(latestReading);
+    }
 
 
     // -----------------------------
@@ -183,10 +218,11 @@ client.on("message", async (topic, message) => {
       ]
     );
 
-    console.log("Saved to PostgreSQL:");
-    console.log(result.rows[0]);
-
-    console.log("-------------------------");
+    if (LOG_SENSOR_READINGS) {
+      console.log("Saved to PostgreSQL:");
+      console.log(result.rows[0]);
+      console.log("-------------------------");
+    }
 
   } catch (error) {
     console.error("Error processing sensor reading:", error);
@@ -200,6 +236,31 @@ client.on("message", async (topic, message) => {
 
 app.get("/", (req, res) => {
   res.send("Smart Home Backend is running");
+});
+
+app.get("/api/health", async (req, res) => {
+  try {
+    await pool.query("SELECT 1");
+
+    const mqttStatus = client.connected
+      ? "connected"
+      : "disconnected";
+
+    const response = {
+      status: client.connected ? "ok" : "degraded",
+      database: "connected",
+      mqtt: mqttStatus
+    };
+
+    res.status(client.connected ? 200 : 503).json(response);
+
+  } catch (error) {
+    res.status(503).json({
+      status: "error",
+      database: "disconnected",
+      mqtt: client.connected ? "connected" : "disconnected"
+    });
+  }
 });
 
 
@@ -232,8 +293,10 @@ app.get("/api/latest", async (req, res) => {
 
 app.get("/api/readings", async (req, res) => {
   try {
-    const requestedLimit = parseInt(req.query.limit) || 100;
-    const limit = Math.min(requestedLimit, 1000);
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.min(Math.max(requestedLimit, 1), 1000)
+      : 100;
 
     const result = await pool.query(
       `
@@ -262,8 +325,10 @@ app.get("/api/readings", async (req, res) => {
 
 app.get("/api/light-actions", async (req, res) => {
   try {
-    const requestedLimit = parseInt(req.query.limit) || 10;
-    const limit = Math.min(requestedLimit, 100);
+    const requestedLimit = Number.parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(requestedLimit)
+      ? Math.min(Math.max(requestedLimit, 1), 100)
+      : 10;
 
     const result = await pool.query(
       `
@@ -296,6 +361,12 @@ app.post("/api/light", (req, res) => {
   if (state !== "ON" && state !== "OFF") {
     return res.status(400).json({
       error: "State must be ON or OFF"
+    });
+  }
+
+  if (!client.connected) {
+    return res.status(503).json({
+      error: "MQTT broker is not connected"
     });
   }
 
@@ -341,8 +412,18 @@ app.post("/api/light", (req, res) => {
 // Start server
 // ---------------------------------
 
-app.listen(3000, async () => {
-  console.log("API running on port 3000");
+async function startServer() {
+  try {
+    await initializeDatabase();
 
-  await initializeDatabase();
-});
+    app.listen(3000, () => {
+      console.log("API running on port 3000");
+    });
+
+  } catch (error) {
+    console.error("Backend could not initialize the database:", error);
+    process.exit(1);
+  }
+}
+
+startServer();

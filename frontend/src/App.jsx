@@ -42,9 +42,19 @@ function App() {
       const historyData = await readingsResponse.json();
       const lightActionsData = await lightActionsResponse.json();
 
-      setReading(latestData);
+      if (latestData.message) {
+        setReading(null);
+      } else {
+        setReading(latestData);
+      }
+
       setReadings(historyData);
       setLightActions(lightActionsData);
+
+      if (lightActionsData.length > 0) {
+        setLightStatus(lightActionsData[0].state);
+      }
+
       setError("");
 
     } catch (err) {
@@ -101,6 +111,10 @@ function App() {
       <p className="subtitle">Room 1</p>
 
       {error && <p className="error">{error}</p>}
+
+      {!reading && !error && (
+        <p className="subtitle">Waiting for sensor data...</p>
+      )}
 
       {reading && (
         <div className="cards">

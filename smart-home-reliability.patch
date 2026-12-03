@@ -1,0 +1,352 @@
+--- a/docker-compose.yml
++++ b/docker-compose.yml
+@@ -19,6 +19,12 @@
+       - "5432:5432"
+     volumes:
+       - postgres_data:/var/lib/postgresql/data
++    healthcheck:
++      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
++      interval: 5s
++      timeout: 5s
++      retries: 10
++      start_period: 5s
+     restart: unless-stopped
+ 
+   backend:
+@@ -26,8 +32,10 @@
+       context: ./backend
+     container_name: smarthome-backend
+     depends_on:
+-      - hivemq
+-      - postgres
++      hivemq:
++        condition: service_started
++      postgres:
++        condition: service_healthy
+     environment:
+       MQTT_SERVER: mqtt://hivemq:1883
+       POSTGRES_HOST: postgres
+@@ -35,6 +43,7 @@
+       POSTGRES_DB: ${POSTGRES_DB}
+       POSTGRES_USER: ${POSTGRES_USER}
+       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
++      LOG_SENSOR_READINGS: "false"
+     ports:
+       - "3000:3000"
+     restart: unless-stopped
+--- a/backend/server.js
++++ b/backend/server.js
+@@ -13,6 +13,8 @@
+ 
+ const MQTT_TOPIC = "smarthome/room1/telemetry";
+ const LIGHT_TOPIC = "smarthome/room1/light/set";
++const LOG_SENSOR_READINGS =
++  process.env.LOG_SENSOR_READINGS === "true";
+ 
+ const pool = new Pool({
+   host: process.env.POSTGRES_HOST || "localhost",
+@@ -22,6 +24,10 @@
+   password: process.env.POSTGRES_PASSWORD
+ });
+ 
++pool.on("error", (error) => {
++  console.error("Unexpected PostgreSQL pool error:", error);
++});
++
+ let latestReading = null;
+ 
+ 
+@@ -29,50 +35,65 @@
+ // PostgreSQL setup
+ // ---------------------------------
+ 
+-async function initializeDatabase() {
+-  try {
+-    await pool.query(`
+-      CREATE TABLE IF NOT EXISTS sensor_readings (
+-        id SERIAL PRIMARY KEY,
+-        lux REAL NOT NULL,
+-        motion BOOLEAN NOT NULL,
+-        presence BOOLEAN,
+-        occupied BOOLEAN,
+-        moving BOOLEAN,
+-        stationary BOOLEAN,
+-        distance INTEGER,
+-        moving_energy INTEGER,
+-        stationary_energy INTEGER,
+-        received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+-      )
+-    `);
+-
+-    await pool.query(`
+-      ALTER TABLE sensor_readings
+-      ADD COLUMN IF NOT EXISTS presence BOOLEAN,
+-      ADD COLUMN IF NOT EXISTS occupied BOOLEAN,
+-      ADD COLUMN IF NOT EXISTS moving BOOLEAN,
+-      ADD COLUMN IF NOT EXISTS stationary BOOLEAN,
+-      ADD COLUMN IF NOT EXISTS distance INTEGER,
+-      ADD COLUMN IF NOT EXISTS moving_energy INTEGER,
+-      ADD COLUMN IF NOT EXISTS stationary_energy INTEGER
+-    `);
+-
+-    console.log("sensor_readings table ready");
++async function initializeDatabase(maxAttempts = 10, delayMs = 2000) {
++  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
++    try {
++      await pool.query("SELECT 1");
++      console.log("PostgreSQL connected");
+ 
+-    await pool.query(`
+-      CREATE TABLE IF NOT EXISTS light_actions (
+-        id SERIAL PRIMARY KEY,
+-        state VARCHAR(3) NOT NULL,
+-        source VARCHAR(50) NOT NULL DEFAULT 'dashboard',
+-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+-      )
+-    `);
++      await pool.query(`
++        CREATE TABLE IF NOT EXISTS sensor_readings (
++          id SERIAL PRIMARY KEY,
++          lux REAL NOT NULL,
++          motion BOOLEAN NOT NULL,
++          presence BOOLEAN,
++          occupied BOOLEAN,
++          moving BOOLEAN,
++          stationary BOOLEAN,
++          distance INTEGER,
++          moving_energy INTEGER,
++          stationary_energy INTEGER,
++          received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
++        )
++      `);
++
++      await pool.query(`
++        ALTER TABLE sensor_readings
++        ADD COLUMN IF NOT EXISTS presence BOOLEAN,
++        ADD COLUMN IF NOT EXISTS occupied BOOLEAN,
++        ADD COLUMN IF NOT EXISTS moving BOOLEAN,
++        ADD COLUMN IF NOT EXISTS stationary BOOLEAN,
++        ADD COLUMN IF NOT EXISTS distance INTEGER,
++        ADD COLUMN IF NOT EXISTS moving_energy INTEGER,
++        ADD COLUMN IF NOT EXISTS stationary_energy INTEGER
++      `);
++
++      console.log("sensor_readings table ready");
++
++      await pool.query(`
++        CREATE TABLE IF NOT EXISTS light_actions (
++          id SERIAL PRIMARY KEY,
++          state VARCHAR(3) NOT NULL,
++          source VARCHAR(50) NOT NULL DEFAULT 'dashboard',
++          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
++        )
++      `);
++
++      console.log("light_actions table ready");
++      return;
++
++    } catch (error) {
++      console.error(
++        `Database setup attempt ${attempt}/${maxAttempts} failed:`,
++        error.message
++      );
+ 
+-    console.log("light_actions table ready");
++      if (attempt === maxAttempts) {
++        throw error;
++      }
+ 
+-  } catch (error) {
+-    console.error("Database setup error:", error);
++      await new Promise((resolve) => setTimeout(resolve, delayMs));
++    }
+   }
+ }
+ 
+@@ -97,6 +118,18 @@
+   });
+ });
+ 
++client.on("reconnect", () => {
++  console.log("Reconnecting to HiveMQ...");
++});
++
++client.on("offline", () => {
++  console.log("HiveMQ connection is offline");
++});
++
++client.on("error", (error) => {
++  console.error("MQTT error:", error.message);
++});
++
+ 
+ client.on("message", async (topic, message) => {
+   try {
+@@ -136,8 +169,10 @@
+       receivedAt: new Date()
+     };
+ 
+-    console.log("Sensor reading received:");
+-    console.log(latestReading);
++    if (LOG_SENSOR_READINGS) {
++      console.log("Sensor reading received:");
++      console.log(latestReading);
++    }
+ 
+ 
+     // -----------------------------
+@@ -183,10 +218,11 @@
+       ]
+     );
+ 
+-    console.log("Saved to PostgreSQL:");
+-    console.log(result.rows[0]);
+-
+-    console.log("-------------------------");
++    if (LOG_SENSOR_READINGS) {
++      console.log("Saved to PostgreSQL:");
++      console.log(result.rows[0]);
++      console.log("-------------------------");
++    }
+ 
+   } catch (error) {
+     console.error("Error processing sensor reading:", error);
+@@ -202,6 +238,31 @@
+   res.send("Smart Home Backend is running");
+ });
+ 
++app.get("/api/health", async (req, res) => {
++  try {
++    await pool.query("SELECT 1");
++
++    const mqttStatus = client.connected
++      ? "connected"
++      : "disconnected";
++
++    const response = {
++      status: client.connected ? "ok" : "degraded",
++      database: "connected",
++      mqtt: mqttStatus
++    };
++
++    res.status(client.connected ? 200 : 503).json(response);
++
++  } catch (error) {
++    res.status(503).json({
++      status: "error",
++      database: "disconnected",
++      mqtt: client.connected ? "connected" : "disconnected"
++    });
++  }
++});
++
+ 
+ app.get("/api/latest", async (req, res) => {
+   try {
+@@ -232,8 +293,10 @@
+ 
+ app.get("/api/readings", async (req, res) => {
+   try {
+-    const requestedLimit = parseInt(req.query.limit) || 100;
+-    const limit = Math.min(requestedLimit, 1000);
++    const requestedLimit = Number.parseInt(req.query.limit, 10);
++    const limit = Number.isFinite(requestedLimit)
++      ? Math.min(Math.max(requestedLimit, 1), 1000)
++      : 100;
+ 
+     const result = await pool.query(
+       `
+@@ -262,8 +325,10 @@
+ 
+ app.get("/api/light-actions", async (req, res) => {
+   try {
+-    const requestedLimit = parseInt(req.query.limit) || 10;
+-    const limit = Math.min(requestedLimit, 100);
++    const requestedLimit = Number.parseInt(req.query.limit, 10);
++    const limit = Number.isFinite(requestedLimit)
++      ? Math.min(Math.max(requestedLimit, 1), 100)
++      : 10;
+ 
+     const result = await pool.query(
+       `
+@@ -299,6 +364,12 @@
+     });
+   }
+ 
++  if (!client.connected) {
++    return res.status(503).json({
++      error: "MQTT broker is not connected"
++    });
++  }
++
+   client.publish(LIGHT_TOPIC, state, async (error) => {
+     if (error) {
+       console.error("Failed to publish light command:", error);
+@@ -341,8 +412,18 @@
+ // Start server
+ // ---------------------------------
+ 
+-app.listen(3000, async () => {
+-  console.log("API running on port 3000");
++async function startServer() {
++  try {
++    await initializeDatabase();
+ 
+-  await initializeDatabase();
+-});
++    app.listen(3000, () => {
++      console.log("API running on port 3000");
++    });
++
++  } catch (error) {
++    console.error("Backend could not initialize the database:", error);
++    process.exit(1);
++  }
++}
++
++startServer();
+--- a/backend/Dockerfile
++++ b/backend/Dockerfile
+@@ -4,7 +4,7 @@
+ 
+ COPY package*.json ./
+ 
+-RUN npm install
++RUN npm ci --omit=dev
+ 
+ COPY . .
+ 
+--- a/frontend/src/App.jsx
++++ b/frontend/src/App.jsx
+@@ -42,9 +42,19 @@
+       const historyData = await readingsResponse.json();
+       const lightActionsData = await lightActionsResponse.json();
+ 
+-      setReading(latestData);
++      if (latestData.message) {
++        setReading(null);
++      } else {
++        setReading(latestData);
++      }
++
+       setReadings(historyData);
+       setLightActions(lightActionsData);
++
++      if (lightActionsData.length > 0) {
++        setLightStatus(lightActionsData[0].state);
++      }
++
+       setError("");
+ 
+     } catch (err) {
+@@ -102,6 +112,10 @@
+ 
+       {error && <p className="error">{error}</p>}
+ 
++      {!reading && !error && (
++        <p className="subtitle">Waiting for sensor data...</p>
++      )}
++
+       {reading && (
+         <div className="cards">
+ 
